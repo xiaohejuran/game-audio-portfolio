@@ -18,11 +18,17 @@ h2{font-size:26px;margin:44px 0 16px}.track{border-top:1px solid var(--line);pad
 footer{border-top:1px solid var(--line);padding:24px 0 44px;margin-top:36px}
 @media(max-width:900px){main{grid-template-columns:1fr;gap:20px}aside{display:grid;grid-template-columns:1fr 1fr;gap:12px}.project,.project:first-child{padding:10px 0}#chapters{grid-column:1/-1;grid-template-columns:1fr 1fr;margin:0}.row{margin:25px 0;align-items:start;flex-direction:column;gap:8px}}
 @media(max-width:600px){nav,.track{gap:12px}header{height:64px}.project img{display:none}.project.active{border-color:var(--green)}strong{font-size:15px}#chapters button{font-size:14px;gap:8px}.track{flex-wrap:wrap}.wave{flex-basis:100%;order:4;height:34px}.time{margin-left:auto}h2{margin-top:28px}}
+
+.player{min-width:0}.tools{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:10px;font-size:14px;color:#bdc5be}
+select{background:#232925;color:#c5fa82;border:1px solid #444e41;padding:6px;border-radius:6px;font:inherit}
+.tools button{color:#c5fa82}.note{color:#c5fa82;font-size:13px}.play{touch-action:manipulation}
 </style>
 <header><div class="mark"><svg width="34" height="34" stroke="#c5fa82" stroke-width="3" stroke-linecap="round"><path d="M2 15v4M8 9v16M14 3v28M20 12v10M26 7v20M32 15v4"/></svg>汪子轩</div><nav><a href="#video">视频演示</a><a href="#music">场景音乐</a></nav></header>
 <div class="row"><h1>游戏音频作品集</h1><small><svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2 13V9a7 7 0 0 1 14 0v4M2 10h3v6H3q-1 0-1-2zM16 10h-3v6h2q1 0 1-2z"/></svg>建议佩戴耳机，体验立体声与空间定位</small></div>
 <main id="video">
-<video controls playsinline preload="none" src="0.mp4" poster="0.jpg" aria-label="Wwise 与 Unity 音频集成"></video>
+<div class="player"><video controls playsinline preload="metadata" poster="0.jpg" aria-label="Wwise 与 Unity 音频集成"></video>
+<div class="tools"><span id="status" role="status"></span><button id="retry" hidden>重新加载</button>
+<label>画质 <select id="quality"><option value="-1">自动</option><option value="0">流畅 432p</option><option value="1">高清 720p</option></select></label></div></div>
 <aside>
 <button class="project active" aria-pressed="true"><img src="0.jpg" alt=""><span><strong>Wwise &amp; Unity</strong><small>音频集成演示 · 04:06</small></span></button>
 <button class="project" aria-pressed="false"><img src="4.jpg" alt=""><span><strong>影之刃 Boss 战</strong><small>音效贴片 · 02:01</small></span></button>
@@ -30,30 +36,80 @@ footer{border-top:1px solid var(--line);padding:24px 0 44px;margin-top:36px}
 <h2 id="music">场景音乐</h2>
 <div id="tracks"></div>
 <footer><span>汪子轩 · 游戏音频作品集</span><a href="#">返回顶部</a></footer>
-<script src="waves.js"></script>
+<script src="hls.js"></script><script src="waves.js"></script>
 <script>
 const video=document.querySelector('video'),projects=document.querySelectorAll('.project'),chap=document.querySelector('#chapters');
 const format=t=>[Math.floor(t/60),Math.floor(t%60)].map(n=>String(n).padStart(2,'0')).join(':');
 const points=[[11,'距离与方向衰减'],[24,'脚步音效切换'],[42.9,'自适应音乐'],[60.5,'实机演示'],[115.5,'战斗音效'],[227,'空间音频']];
-function play(media){media.play().catch(e=>{if(e.name!=='AbortError')alert('播放失败，请刷新页面或换用其他浏览器。')})}
-points.forEach(([t,name])=>{const b=document.createElement('button');b.innerHTML='<time>'+format(t)+'</time>'+name;b.onclick=()=>{video.currentTime=t;play(video)};chap.append(b)});
+const quality=document.querySelector('#quality'),statusText=document.querySelector('#status'),retry=document.querySelector('#retry');
+const net=navigator.connection,slow=net?.saveData||/2g/.test(net?.effectiveType||'');
+let hls,id=0,backup=false,position=0,timer,sequence=0;
+function hint(s){clearTimeout(timer);statusText.textContent=s}
+function ready(){hint(backup?'备用线路':hls?.currentLevel>=0?'正在播放 · '+hls.levels[hls.currentLevel].height+'p':'')}
+function failed(){hint('加载失败，请重试');retry.hidden=false}
+function play(m){m.play().catch(e=>{if(e.name==='AbortError')return;if(m===video){if(e.name==='NotAllowedError')hint('请点击视频播放');else if(video.error)recover()}else m.dispatchEvent(new Event('error'))})}
+function recover(){
+ if(backup){failed();return}
+ const resume=!video.paused||video.error||position>0;
+ loadVideo(id,video.currentTime||position,resume,true)
+}
+function loadVideo(n,t,start,fallback=false){
+ const seq=++sequence;
+ video.onerror=null;video.onloadedmetadata=null;
+ if(hls){hls.destroy();hls=null}
+ id=n;position=t;backup=fallback;retry.hidden=true;quality.disabled=false;
+ video.poster=n?'4.jpg':'0.jpg';hint(start?'正在加载…':'');
+ video.onloadedmetadata=()=>{if(position>0)video.currentTime=position};
+ const base='v1/'+n+'/',q=Number(quality.value);
+ if(!fallback&&window.Hls&&Hls.isSupported()){
+  const engine=hls=new Hls({startLevel:q===1?1:0,startPosition:t,maxBufferLength:slow?8:20,maxMaxBufferLength:30,abrEwmaDefaultEstimate:900000,startFragPrefetch:!slow,autoStartLoad:!slow||!!start});
+  engine.on(Hls.Events.MANIFEST_PARSED,()=>{if(q>=0)engine.loadLevel=q;if(!video.paused)engine.startLoad(position)});
+  engine.on(Hls.Events.LEVEL_SWITCHED,()=>{if(!video.paused&&video.readyState>=3)ready()});
+  engine.on(Hls.Events.ERROR,(_,e)=>{if(seq===sequence&&e.fatal)recover()});
+  engine.loadSource(base+'master.m3u8');engine.attachMedia(video)
+ }else{
+  backup=fallback||!video.canPlayType('application/vnd.apple.mpegurl');
+  quality.disabled=backup;
+  video.onerror=()=>{if(seq===sequence)recover()};
+  video.src=backup?'https://xiaohejuran.github.io/game-audio-portfolio/'+n+'.mp4':base+(q<0?'master':q)+'.m3u8'
+ }
+ if(start)play(video)
+}
+video.onplay=()=>{if(hls&&slow)hls.startLoad(video.currentTime||position)};
+video.onwaiting=()=>{clearTimeout(timer);timer=setTimeout(()=>{if(!video.paused)hint('缓冲中…')},350)};
+video.onplaying=ready;video.onpause=()=>{if(!video.error)hint('')};
+video.ontimeupdate=()=>{if(video.readyState>=2)position=video.currentTime};
+function jump(t){position=t;if(video.readyState)video.currentTime=t;else if(hls)hls.startLoad(t);play(video)}
+quality.onchange=()=>{if(hls){hls.nextLevel=+quality.value}else loadVideo(id,video.currentTime,!video.paused)};
+retry.onclick=()=>loadVideo(id,video.currentTime||position,true);
+
+points.forEach(([t,name])=>{const b=document.createElement('button');b.innerHTML='<time>'+format(t)+'</time>'+name;b.onclick=()=>{jump(t)};chap.append(b)});
 projects.forEach((p,i)=>p.onclick=()=>{
  if(!p.classList.contains('active')){
  projects.forEach(q=>{q.classList.toggle('active',q===p);q.setAttribute('aria-pressed',String(q===p))});
- video.src=i?'4.mp4':'0.mp4';video.poster=i?'4.jpg':'0.jpg';video.setAttribute('aria-label',p.innerText);chap.style.display=i?'none':'grid'}
+ loadVideo(i?4:0,0,false);video.poster=i?'4.jpg':'0.jpg';video.setAttribute('aria-label',p.innerText);chap.style.display=i?'none':'grid'}
  play(video)
 });
 const media=[video];
 [['曦光初绽','日出',122.39],['薄暮流金','傍晚',158.84],['月沉星海','夜晚',121]].forEach(([name,scene,d],i)=>{
- const a=new Audio();a.preload='none';a.src=(i+1)+'.mp3';media.push(a);
+ const a=new Audio();a.preload=slow?"none":"metadata";a.src=(i+1)+'.mp3';media.push(a);
  const row=document.createElement('div');row.className='track';
  row.innerHTML='<button class="play" aria-label="播放 '+name+'">▶</button><div class="name"><strong>'+name+'</strong><small>'+scene+'场景曲</small></div><div class="wave"><svg viewBox="0 0 720 100" preserveAspectRatio="none" aria-hidden="true">'+peaks[i].map((n,j)=>'<rect x="'+j*4+'" y="'+(50-n*.48)+'" width="2.5" height="'+Math.max(3,n*.96)+'" rx="1" fill="#76847f"/>').join('')+'</svg><input type="range" min="0" max="'+d+'" value="0" step=".1" aria-label="'+name+' 播放进度"></div><span class="time"></span>';
  document.querySelector('#tracks').append(row);
  const btn=row.querySelector('button'),slider=row.querySelector('input'),bars=row.querySelectorAll('rect');
- btn.onclick=()=>a.paused?play(a):a.pause();
- function update(){slider.value=a.currentTime;row.querySelector('.time').textContent=format(a.currentTime)+' / '+format(Math.round(d));bars.forEach((b,j)=>b.setAttribute('fill',j<180*a.currentTime/d?'#c5fa82':'#76847f'))}
- a.ontimeupdate=update;update();slider.oninput=()=>{a.currentTime=+slider.value;play(a)};
- a.onplaying=a.onpause=()=>{btn.textContent=a.paused?'▶':'Ⅱ';btn.setAttribute('aria-label',(a.paused?'播放 ':'暂停 ')+name)}
+ 
+ const note=document.createElement('div');note.className='note';note.setAttribute('role','status');row.querySelector('.name').append(note);
+ a.onwaiting=()=>{if(!a.paused)note.textContent='缓冲中…'};
+ a.onerror=()=>{note.textContent='点击重试'};
+ btn.onclick=()=>{if(a.error)a.load();if(a.paused){note.textContent='加载中…';play(a)}else a.pause()};
+ btn.onpointerenter=()=>{if(a.readyState<2&&!slow)a.preload='auto'};
+ let dragging=false;
+ function update(){if(dragging)return;slider.value=a.currentTime;row.querySelector('.time').textContent=format(a.currentTime)+' / '+format(Math.round(d));bars.forEach((b,j)=>b.setAttribute('fill',j<180*a.currentTime/d?'#c5fa82':'#76847f'))}
+ a.ontimeupdate=update;update();slider.oninput=()=>{dragging=true;row.querySelector('.time').textContent=format(+slider.value)+' / '+format(Math.round(d))};
+ slider.onchange=()=>{dragging=false;a.currentTime=+slider.value;play(a)};
+ slider.onpointercancel=()=>{dragging=false;update()};
+ a.onplaying=a.onpause=()=>{if(!a.error)note.textContent="";btn.textContent=a.paused?'▶':'Ⅱ';btn.setAttribute('aria-label',(a.paused?'播放 ':'暂停 ')+name)}
 });
 media.forEach(a=>a.addEventListener('play',()=>media.forEach(b=>{if(b!==a)b.pause()})));
+loadVideo(0,0,false);
 </script></html>
